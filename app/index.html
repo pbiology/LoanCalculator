@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>House Monthly Cost</title>
+<style>
+  :root { --bg:#f6f7f9; --card:#fff; --text:#1d2330; --muted:#667085; --line:#e4e7ec; --accent:#2f6fdf; --warn:#b54708; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#12151b; --card:#1b2029; --text:#e6e9ef; --muted:#98a2b3; --line:#2c3340; --accent:#6c9cf0; --warn:#f0a35e; }
+  }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; background:var(--bg); color:var(--text); }
+  main { max-width: 1180px; margin: 0 auto; padding: 24px 16px 48px; }
+  .table-wrap { overflow-x:auto; }
+  h1 { font-size: 1.6rem; margin: 0 0 4px; }
+  p.sub { color: var(--muted); margin: 0 0 20px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:20px; margin-bottom:16px; }
+  .grid { display:grid; grid-template-columns: repeat(3, 1fr); gap:14px 24px; align-items:end; }
+  @media (max-width: 760px) { .grid { grid-template-columns: repeat(2, 1fr); } }
+  @media (max-width: 480px) { .grid { grid-template-columns: 1fr; } }
+  label { display:block; font-size:.85rem; color:var(--muted); margin-bottom:4px; }
+  input, select { width:100%; padding:10px 12px; font-size:1rem; border:1px solid var(--line); border-radius:8px; background:var(--bg); color:var(--text); }
+  input:focus, select:focus { outline:2px solid var(--accent); outline-offset:-1px; }
+  .loan { font-size:1rem; padding:10px 0; font-weight:600; }
+  .loan.neg { color: var(--warn); }
+  .headline { display:flex; justify-content:space-between; align-items:baseline; flex-wrap:wrap; gap:8px; }
+  .big { font-size: 2.2rem; font-weight: 700; color: var(--accent); }
+  table { width:100%; border-collapse:collapse; font-variant-numeric: tabular-nums; }
+  th, td { text-align:right; padding:12px 14px; white-space:nowrap; border-bottom:1px solid var(--line); }
+  th:first-child, td:first-child { text-align:left; }
+  th { font-size:.8rem; color:var(--muted); font-weight:600; }
+  tr.base td { font-weight:700; }
+  td.total { font-weight:700; }
+  .muted { font-size:.9rem; color:var(--muted); }
+  .note { font-size:.85rem; color:var(--muted); margin-top:12px; }
+  @media (max-width: 520px) { .hide-sm { display:none; } th, td { padding:8px 4px; } }
+</style>
+</head>
+<body>
+<main>
+  <h1>House monthly cost</h1>
+  <p class="sub">Enter the price, your down payment, the interest rate and running costs.</p>
+
+  <section class="card">
+    <div class="grid">
+      <div><label for="price">House price</label><input id="price" class="money" type="text" inputmode="numeric" autocomplete="off" value="4000000"></div>
+      <div><label for="down">Down payment (paid up front)</label><input id="down" class="money" type="text" inputmode="numeric" autocomplete="off" value="600000"></div>
+      <div><label>Loan size</label><div id="loan" class="loan">–</div></div>
+      <div><label for="rate">Interest rate (% per year)</label><input id="rate" type="number" min="0" step="0.01" value="3.5"></div>
+      <div><label for="amort">Amortization (% of loan per year)</label><select id="amort"><option value="0">0 %</option><option value="1">1 %</option><option value="2" selected>2 %</option></select></div>
+      <div><label for="fee">Monthly fee</label><input id="fee" class="money" type="text" inputmode="numeric" autocomplete="off" value="3500"></div>
+      <div><label for="other">Other (per month)</label><input id="other" class="money" type="text" inputmode="numeric" autocomplete="off" value="1000"></div>
+    </div>
+  </section>
+
+  <section class="card">
+    <div class="headline">
+      <span>Monthly cost at <strong id="rateLabel"></strong> after tax deduction<br><span class="muted">Before deduction: <span id="total">–</span></span></span>
+      <span class="big" id="net">–</span>
+    </div>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Interest rate</th><th>Interest / month</th><th>Amortization</th><th class="hide-sm">Fee</th><th class="hide-sm">Other</th><th class="hide-sm">Total before tax</th><th class="hide-sm">Tax deduction</th><th>Total after tax</th><th class="hide-sm">Change</th></tr></thead>
+      <tbody id="rows"></tbody>
+    </table></div>
+    <p class="note">Interest per month = loan × rate ÷ 12. Amortization per month = loan × amortization % ÷ 12 (it pays down the loan, so it is saving rather than a pure cost). Tax deduction = 30 % of the yearly interest up to 200 000 SEK, plus 21 % of the interest above that, shown per month. Change is the increase in the after-tax total.</p>
+  </section>
+</main>
+<script>
+  const $ = id => document.getElementById(id);
+  const group = digits => digits.replace(/\B(?=(\d{3})+(?!\d))/g, " ");
+  const num = id => { const el = $(id); const v = parseFloat(el.classList.contains("money") ? el.value.replace(/\D/g, "") : el.value); return isFinite(v) ? v : 0; };
+  const fmt = n => (n < 0 ? "-" : "") + group(String(Math.round(Math.abs(n))));
+
+  // Show thousand separators in the amount fields while typing, keeping the cursor in place.
+  function formatMoney(el) {
+    const caret = el.selectionStart ?? el.value.length;
+    const digitsBefore = el.value.slice(0, caret).replace(/\D/g, "").length;
+    const digits = el.value.replace(/\D/g, "").replace(/^0+(?=\d)/, "");
+    el.value = group(digits);
+    let pos = 0, seen = 0;
+    while (pos < el.value.length && seen < digitsBefore) { if (/\d/.test(el.value[pos])) seen++; pos++; }
+    if (document.activeElement === el) el.setSelectionRange(pos, pos);
+  }
+  document.querySelectorAll("input.money").forEach(el => { formatMoney(el); el.addEventListener("input", () => formatMoney(el)); });
+  const pct = n => n.toLocaleString(undefined, { maximumFractionDigits: 2 }) + " %";
+
+  // Swedish interest deduction (ränteavdrag): 30 % of yearly interest up to 200 000 SEK, 21 % above that.
+  function taxDeduction(yearlyInterest) {
+    const limit = 200000;
+    return 0.30 * Math.min(yearlyInterest, limit) + 0.21 * Math.max(0, yearlyInterest - limit);
+  }
+
+  function monthlyCost(loan, ratePct, amortPct, fee, other) {
+    const interest = loan * (ratePct / 100) / 12;
+    const amort = loan * (amortPct / 100) / 12;
+    const total = interest + amort + fee + other;
+    const deduction = taxDeduction(interest * 12) / 12;
+    return { interest, amort, total, deduction, net: total - deduction };
+  }
+
+  function render() {
+    const price = num("price"), down = num("down"), rate = num("rate"), fee = num("fee"), other = num("other"), amort = num("amort");
+    const loan = Math.max(0, price - down);
+    const loanEl = $("loan");
+    loanEl.textContent = fmt(loan) + (price > 0 ? "  (" + Math.round(loan / price * 100) + " % of price)" : "");
+    loanEl.classList.toggle("neg", down > price);
+    if (down > price) loanEl.textContent = "0 (down payment exceeds price)";
+
+    const base = monthlyCost(loan, rate, amort, fee, other);
+    $("rateLabel").textContent = pct(rate);
+    $("total").textContent = fmt(base.total);
+    $("net").textContent = fmt(base.net);
+
+    $("rows").innerHTML = [0, 1, 2, 3].map(add => {
+      const r = rate + add, c = monthlyCost(loan, r, amort, fee, other);
+      return `<tr class="${add === 0 ? "base" : ""}">
+        <td>${pct(r)}${add ? ` <span style="color:var(--muted)">(+${add})</span>` : ""}</td>
+        <td>${fmt(c.interest)}</td><td>${fmt(c.amort)}</td><td class="hide-sm">${fmt(fee)}</td><td class="hide-sm">${fmt(other)}</td>
+        <td class="hide-sm">${fmt(c.total)}</td><td class="hide-sm">−${fmt(c.deduction)}</td>
+        <td class="total">${fmt(c.net)}</td>
+        <td class="hide-sm">${add ? "+" + fmt(c.net - base.net) : "–"}</td></tr>`;
+    }).join("");
+  }
+  document.querySelectorAll("input, select").forEach(i => i.addEventListener("input", render));
+  render();
+</script>
+</body>
+</html>
