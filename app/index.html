@@ -35,6 +35,29 @@
   td.total { font-weight:700; }
   .muted { font-size:.9rem; color:var(--muted); }
   .note { font-size:.85rem; color:var(--muted); margin-top:12px; }
+  .saverow { display:flex; gap:12px; align-items:end; margin-top:18px; padding-top:18px; border-top:1px solid var(--line); flex-wrap:wrap; }
+  .saverow > div { flex: 1 1 260px; max-width: 420px; }
+  button { padding:10px 18px; font-size:1rem; border-radius:8px; border:1px solid var(--accent); background:var(--accent); color:#fff; cursor:pointer; }
+  button.ghost { background:transparent; color:var(--accent); padding:5px 10px; font-size:.85rem; }
+  button.danger { border-color:var(--line); color:var(--muted); }
+  button:disabled { opacity:.5; cursor:default; }
+  #saveStatus { font-size:.9rem; color:var(--muted); padding-bottom:10px; }
+  #saveStatus.err { color: var(--warn); }
+  h2 { font-size:1.15rem; margin:0 0 12px; }
+  tr.bench td { background: color-mix(in srgb, var(--accent) 10%, transparent); border-bottom:2px solid var(--accent); }
+  tr.bench td:first-child::after { content:"benchmark"; display:block; color:var(--accent); font-size:.75rem; font-weight:600; }
+  .diff-up { color: var(--warn); }
+  .diff-down { color: #2e8b57; }
+  button.star { border:none; background:transparent; color:var(--muted); font-size:1.15rem; padding:0; width:24px; margin-right:4px; text-indent:0; }
+  button.star.on { color: var(--accent); }
+  #compareTable th, #compareTable td { padding:10px 8px; }
+  #compareTable td:first-child { padding-left:34px; text-indent:-28px; }
+  #compareTable td:first-child::after { text-indent:0; }
+  #compareTable td:first-child { white-space:normal; min-width:140px; max-width:260px; }
+  tr.current td:first-child { font-weight:700; }
+  td.actions { text-align:right; }
+  td.actions button { margin-left:6px; }
+  #compareEmpty { color:var(--muted); margin:0; }
   @media (max-width: 520px) { .hide-sm { display:none; } th, td { padding:8px 4px; } }
 </style>
 </head>
@@ -53,6 +76,11 @@
       <div><label for="fee">Monthly fee</label><input id="fee" class="money" type="text" inputmode="numeric" autocomplete="off" value="3500"></div>
       <div><label for="other">Other (per month)</label><input id="other" class="money" type="text" inputmode="numeric" autocomplete="off" value="1000"></div>
     </div>
+    <form class="saverow" id="saveForm">
+      <div><label for="houseName">Name this house</label><input id="houseName" type="text" maxlength="80" placeholder="e.g. Storgatan 12" autocomplete="off"></div>
+      <button type="submit" id="saveBtn">Save</button>
+      <span id="saveStatus" aria-live="polite"></span>
+    </form>
   </section>
 
   <section class="card">
@@ -65,6 +93,16 @@
       <tbody id="rows"></tbody>
     </table></div>
     <p class="note">Interest per month = loan × rate ÷ 12. Amortization per month = loan × amortization % ÷ 12 (it pays down the loan, so it is saving rather than a pure cost). Tax deduction = 30 % of the yearly interest up to 200 000 SEK, plus 21 % of the interest above that, shown per month. Change is the increase in the after-tax total.</p>
+  </section>
+
+  <section class="card" id="compare">
+    <h2>Compare saved houses</h2>
+    <p id="compareEmpty">No saved houses yet. Fill in the numbers, give the house a name and press Save.</p>
+    <div class="table-wrap"><table id="compareTable" hidden>
+      <thead><tr><th>House</th><th>Price</th><th class="hide-sm">Loan</th><th>Rate</th><th class="hide-sm">Amort.</th><th class="hide-sm">Fee + other</th><th class="hide-sm">Before tax</th><th>After tax</th><th class="hide-sm">After tax at +3</th><th>vs benchmark</th><th></th></tr></thead>
+      <tbody id="compareRows"></tbody>
+    </table></div>
+    <p class="note">All amounts are per month except price and loan. Each house uses its own interest rate. Click ☆ to make a house the benchmark: it stays on top and the others show how much more (+) or less (−) they cost per month after tax. Saved houses are stored in data/houses.json.</p>
   </section>
 </main>
 <script>
@@ -123,8 +161,94 @@
         <td class="hide-sm">${add ? "+" + fmt(c.net - base.net) : "–"}</td></tr>`;
     }).join("");
   }
-  document.querySelectorAll("input, select").forEach(i => i.addEventListener("input", render));
+  document.querySelectorAll(".grid input, .grid select").forEach(i => i.addEventListener("input", render));
   render();
+
+  // ---- Saved houses ----
+  const FIELDS = ["price", "down", "rate", "amort", "fee", "other"];
+  const esc = s => String(s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  let houses = [];
+
+  function status(msg, isErr) {
+    const el = $("saveStatus");
+    el.textContent = msg; el.classList.toggle("err", !!isErr);
+    clearTimeout(status.t);
+    if (msg && !isErr) status.t = setTimeout(() => (el.textContent = ""), 4000);
+  }
+
+  function costsFor(inp) {
+    const loan = Math.max(0, inp.price - inp.down);
+    return { loan, now: monthlyCost(loan, inp.rate, inp.amort, inp.fee, inp.other), up3: monthlyCost(loan, inp.rate + 3, inp.amort, inp.fee, inp.other) };
+  }
+
+  function renderCompare() {
+    $("compareEmpty").hidden = houses.length > 0;
+    $("compareTable").hidden = houses.length === 0;
+    // Benchmark house first, the rest by monthly cost after tax.
+    const rows = houses.map(h => ({ h, c: costsFor(h.inputs) }))
+      .sort((a, b) => (b.h.benchmark ? 1 : 0) - (a.h.benchmark ? 1 : 0) || a.c.now.net - b.c.now.net);
+    const bench = rows.find(x => x.h.benchmark);
+    const current = $("houseName").value.trim();
+    const diff = d => Math.round(d) === 0 ? "±0" : `<span class="${d > 0 ? "diff-up" : "diff-down"}">${d > 0 ? "+" : "−"}${fmt(Math.abs(d))}</span>`;
+    $("compareRows").innerHTML = rows.map(({ h, c }) => {
+      const inp = h.inputs, cls = [h.benchmark ? "bench" : "", h.name === current ? "current" : ""].join(" ");
+      const vs = !bench ? "–" : h.benchmark ? "" : diff(c.now.net - bench.c.now.net);
+      return `<tr class="${cls}">
+        <td><button class="star${h.benchmark ? " on" : ""}" data-bench="${esc(h.name)}" title="${h.benchmark ? "Remove as benchmark" : "Use as benchmark"}">${h.benchmark ? "★" : "☆"}</button>${esc(h.name)}</td><td>${fmt(inp.price)}</td><td class="hide-sm">${fmt(c.loan)}</td>
+        <td>${pct(inp.rate)}</td><td class="hide-sm">${pct(inp.amort)}</td><td class="hide-sm">${fmt(inp.fee + inp.other)}</td>
+        <td class="hide-sm">${fmt(c.now.total)}</td><td class="total">${fmt(c.now.net)}</td><td class="hide-sm">${fmt(c.up3.net)}</td><td>${vs}</td>
+        <td class="actions"><button class="ghost" data-load="${esc(h.name)}">Load</button><button class="ghost danger" data-del="${esc(h.name)}">Delete</button></td></tr>`;
+    }).join("");
+  }
+
+  async function api(method, url, body) {
+    const res = await fetch(url, { method, headers: body ? { "Content-Type": "application/json" } : {}, body: body ? JSON.stringify(body) : undefined });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || res.statusText);
+    return data;
+  }
+
+  async function refresh() {
+    try { houses = await api("GET", "api/houses"); renderCompare(); }
+    catch (e) { status("Could not load saved houses: " + e.message, true); }
+  }
+
+  $("saveForm").addEventListener("submit", async e => {
+    e.preventDefault();
+    const name = $("houseName").value.trim();
+    if (!name) { status("Give the house a name first.", true); $("houseName").focus(); return; }
+    const exists = houses.some(h => h.name === name);
+    if (exists && !confirm(`"${name}" is already saved. Replace it with these numbers?`)) return;
+    const inputs = Object.fromEntries(FIELDS.map(f => [f, num(f)]));
+    $("saveBtn").disabled = true;
+    try { await api("POST", "api/houses", { name, inputs }); status(exists ? `Updated "${name}".` : `Saved "${name}".`); await refresh(); }
+    catch (err) { status("Save failed: " + err.message, true); }
+    finally { $("saveBtn").disabled = false; }
+  });
+
+  $("compareRows").addEventListener("click", async e => {
+    const load = e.target.closest("[data-load]"), del = e.target.closest("[data-del]"), star = e.target.closest("[data-bench]");
+    if (star) {
+      const name = star.dataset.bench, isOn = houses.some(h => h.name === name && h.benchmark);
+      try { await api("POST", "api/benchmark", { name: isOn ? null : name }); await refresh(); }
+      catch (err) { status("Could not set benchmark: " + err.message, true); }
+    } else if (load) {
+      const h = houses.find(x => x.name === load.dataset.load);
+      if (!h) return;
+      FIELDS.forEach(f => { const el = $(f); el.value = h.inputs[f]; if (el.classList.contains("money")) formatMoney(el); });
+      $("houseName").value = h.name;
+      render(); renderCompare(); status(`Loaded "${h.name}".`);
+      window.scrollTo({ top: 0, behavior: "smooth" });
+      load.blur();
+    } else if (del) {
+      const name = del.dataset.del;
+      if (!confirm(`Delete "${name}"?`)) return;
+      try { await api("DELETE", "api/houses/" + encodeURIComponent(name)); status(`Deleted "${name}".`); await refresh(); }
+      catch (err) { status("Delete failed: " + err.message, true); }
+    }
+  });
+  $("houseName").addEventListener("input", renderCompare);
+  refresh();
 </script>
 </body>
 </html>
