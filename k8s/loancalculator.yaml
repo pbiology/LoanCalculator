@@ -1,0 +1,123 @@
+# LoanCalculator on mango (k3s). Apply with: kubectl apply -f loancalculator.yaml
+# Opens at http://mango/loan/ (Tailscale) and http://192.168.1.10/loan/ (LAN).
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: loancalc
+---
+# Saved houses (houses.json). local-path keeps it under
+# /var/lib/rancher/k3s/storage on mango. Deleting this PVC deletes the data.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: data
+  namespace: loancalc
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: local-path
+  resources:
+    requests:
+      storage: 1Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: loancalculator
+  namespace: loancalc
+spec:
+  replicas: 1              # one copy only: houses.json is a single file
+  strategy:
+    type: Recreate         # stop the old pod before starting the new one
+  selector:
+    matchLabels:
+      app: loancalculator
+  template:
+    metadata:
+      labels:
+        app: loancalculator
+    spec:
+      containers:
+        - name: app
+          image: anli3021/loancalculator:1.0
+          ports:
+            - containerPort: 8000
+          env:
+            - name: DATA_DIR
+              value: /data
+          volumeMounts:
+            - name: data
+              mountPath: /data
+          readinessProbe:
+            httpGet:
+              path: /api/houses
+              port: 8000
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /api/houses
+              port: 8000
+            initialDelaySeconds: 10
+            periodSeconds: 30
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+            limits:
+              memory: 128Mi
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: data
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: loancalculator
+  namespace: loancalc
+spec:
+  selector:
+    app: loancalculator
+  ports:
+    - port: 80
+      targetPort: 8000
+---
+# /loan -> /loan/ so the page's relative links (api/houses, favicon.svg) resolve
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: add-slash
+  namespace: loancalc
+spec:
+  redirectRegex:
+    regex: ^(https?://[^/]+/loan)$
+    replacement: ${1}/
+    permanent: true
+---
+# The app expects to live at /, so drop the /loan prefix before passing requests on
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: strip-prefix
+  namespace: loancalc
+spec:
+  stripPrefix:
+    prefixes: [/loan]
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: loancalculator
+  namespace: loancalc
+  annotations:
+    traefik.ingress.kubernetes.io/router.middlewares: loancalc-add-slash@kubernetescrd,loancalc-strip-prefix@kubernetescrd
+spec:
+  rules:
+    - http:
+        paths:
+          - path: /loan
+            pathType: Prefix
+            backend:
+              service:
+                name: loancalculator
+                port:
+                  number: 80
