@@ -36,6 +36,14 @@ spec:
       labels:
         app: loancalculator
     spec:
+      automountServiceAccountToken: false   # no Kubernetes API access needed
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532                    # the image has no USER, so set it here
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: app
           image: anli3021/loancalculator:1.0
@@ -47,6 +55,13 @@ spec:
           volumeMounts:
             - name: data
               mountPath: /data
+            - name: tmp
+              mountPath: /tmp
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true      # writes go to /data and /tmp only
+            capabilities:
+              drop: [ALL]
           readinessProbe:
             httpGet:
               path: /api/houses
@@ -68,6 +83,8 @@ spec:
         - name: data
           persistentVolumeClaim:
             claimName: data
+        - name: tmp
+          emptyDir: {}
 ---
 apiVersion: v1
 kind: Service
